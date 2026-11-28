@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadAdapters } from "./adapters";
+import { terminateProcess } from "./eval-process";
 import { recordEvent } from "./history";
 import { loadRegistry, updateRegistry } from "./registry";
 import type { ThirdPartyEntry } from "./types";
@@ -342,11 +343,7 @@ export function probeManagerVersionAsync(managedBy: string): Promise<ManagerVers
       },
     );
     const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        /* ignore */
-      }
+      terminateProcess(child);
       finish(null);
     }, probe.timeoutMs ?? 8000);
     child.stdout?.on("data", (c: Buffer) => {

@@ -125,22 +125,22 @@ describe("eval suite", () => {
     expect(() => saveEvalSuite("custom", cases("changed"))).toThrow(/不会|自定义/);
   });
 
-  it("保存时自动过滤 mustContain 与 mustNotContain 中的空行", () => {
+  it("保存时自动过滤 mustContain 与 mustNotContain 中的空行并保留非空原文空白", () => {
     createSkill({ name: "trim-lines", description: "测试多行断言空行过滤的 Skill" });
     const c = cases("trim")[0]!;
     saveEvalSuite("trim-lines", [
       {
         ...c,
-        mustContain: ["foo", "", "  ", "bar"],
+        mustContain: ["foo", "", "  ", "- item "],
         mustNotContain: ["baz", ""],
       },
     ]);
     const loaded = readEvalSuite("trim-lines").cases[0]!;
-    expect(loaded.mustContain).toEqual(["foo", "bar"]);
+    expect(loaded.mustContain).toEqual(["foo", "- item "]);
     expect(loaded.mustNotContain).toEqual(["baz"]);
   });
 
-  it("runProcess 在 Windows 下安全调用含空格路径的 .cmd 且保持含 & 参数边界", async () => {
+  it("runProcess 在 Windows 下安全调用含空格路径的 .cmd 且保持含 & 与 %VAR% 参数边界", async () => {
     if (process.platform !== "win32") return;
     const binDir = path.join(env.root, "dir with spaces");
     fs.mkdirSync(binDir, { recursive: true });
@@ -152,9 +152,9 @@ describe("eval suite", () => {
       "utf8",
     );
     fs.writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${scriptFile}" %*\r\n`, "utf8");
-    const res = await runProcess(cmdFile, ["path&with&amp", "hello world"]);
+    const res = await runProcess(cmdFile, ["path&with&amp", "hello %TEMP% world"]);
     expect(res.code).toBe(0);
-    expect(JSON.parse(res.stdout)).toEqual(["path&with&amp", "hello world"]);
+    expect(JSON.parse(res.stdout)).toEqual(["path&with&amp", "hello %TEMP% world"]);
   });
 });
 

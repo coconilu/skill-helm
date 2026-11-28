@@ -10,7 +10,7 @@ import {
 import { findUpwards, syncConcepts } from "./concepts";
 import { parseSkillMd, serializeSkillMd } from "./frontmatter";
 import { lintDir } from "./lint";
-import { createLink, inspectLink, linkPathFor, removeLink } from "./links";
+import { createLink, inspectLink, linkPathFor, removeLink, samePath } from "./links";
 import { loadRegistry, updateRegistry } from "./registry";
 import { recordEvent } from "./history";
 import { assertValidName, createSkillPackage, readSkillInfo } from "./skills";
@@ -245,6 +245,10 @@ export function enableSkill(
   });
   // 互斥：目录效果重叠的适配器（如 agents-shared 与 codex/kimi-code）自动摘除，防止 Agent 同名重复加载
   const succeeded = results.filter((r) => r.state !== "error").map((r) => r.adapter);
+  const enabledPaths = succeeded
+    .map((id) => allAdapters.find((a) => a.id === id))
+    .filter((a): a is NonNullable<typeof a> => Boolean(a))
+    .map((a) => linkPathFor(a, name));
   const toDisable = new Set<string>();
   for (const id of succeeded) {
     for (const ov of overlappingAdapters(id, allAdapters)) {
@@ -256,11 +260,17 @@ export function enableSkill(
     const ovAdapter = allAdapters.find((a) => a.id === ovId);
     if (!ovAdapter) continue;
     const lp = linkPathFor(ovAdapter, name);
+    // 若自定义重叠适配器与刚启用的适配器指向同一物理路径，绝不误删刚启用的联接
+    if (enabledPaths.some((p) => samePath(p, lp))) continue;
     if (inspectLink(lp, target) === "ok") {
       try {
         if (removeLink(lp)) autoDisabled.push(ovId);
-      } catch {
-        /* 自动摘除失败不阻塞主流程 */
+      } catch (err) {
+        results.push({
+          adapter: ovId,
+          state: "error",
+          message: `自动关闭重叠适配器失败: ${(err as Error).message}`,
+        });
       }
     }
   }

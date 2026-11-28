@@ -20,33 +20,34 @@ interface ProcessOptions {
 }
 
 /**
- * 为 cmd.exe /d /s /c 构造安全参数：
- * 每个参数强制用双引号包裹（防止含 & | ( ) < > 但无空格的路径被 cmd 拆成多条命令），
- * 并转义内部引号与百分号，配合 windowsVerbatimArguments 保持参数边界。
- */
-function quoteCmdToken(token: string): string {
-  const escaped = token
-    .replace(/(\\*)"/g, '$1$1\\"')
-    .replace(/(\\*)$/, "$1$1")
-    .replace(/%/g, "%%");
-  return `"${escaped}"`;
-}
-
-/**
  * Windows 下 npm 全局 CLI（如 codex.cmd）是 .cmd/.bat 包装脚本，
- * 不带 shell 直接 spawn 会报 ENOENT；先在 PATH 中解析真实后缀，仅对 .cmd/.bat 用 cmd.exe 启动。
+ * 不带 shell 直接 spawn 会报 ENOENT；先在 PATH 中解析真实后缀。
+ * 对 .cmd/.bat 采用单遍环境变量展开（"%__SH_CMD%" "%__SH_ARG_0%" ...）配合 cmd.exe /d /s /c 启动：
+ * 既保持含 & | ( ) < > 和空格的参数边界，又防止参数值内的字面量 %VAR% 被 cmd 二次展开。
  */
 export function resolveWindowsCommand(
   command: string,
   args: string[] = [],
-): { file: string; spawnArgs: string[]; verbatim: boolean } {
+): {
+  file: string;
+  spawnArgs: string[];
+  verbatim: boolean;
+  extraEnv?: Record<string, string>;
+} {
   if (process.platform !== "win32") return { file: command, spawnArgs: args, verbatim: false };
   const wrapBatch = (batchPath: string) => {
-    const cmdLine = [quoteCmdToken(batchPath), ...args.map(quoteCmdToken)].join(" ");
+    const extraEnv: Record<string, string> = { __SH_CMD: batchPath };
+    const tokens = ['"%__SH_CMD%"'];
+    args.forEach((arg, idx) => {
+      const key = `__SH_ARG_${idx}`;
+      extraEnv[key] = arg;
+      tokens.push(`"%${key}%"`);
+    });
     return {
       file: process.env.ComSpec || "cmd.exe",
-      spawnArgs: ["/d", "/s", "/c", `"${cmdLine}"`],
+      spawnArgs: ["/d", "/s", "/c", `"${tokens.join(" ")}"`],
       verbatim: true,
+      extraEnv,
     };
   };
   if (/\.(cmd|bat)$/i.test(command)) return wrapBatch(command);
@@ -84,7 +85,7 @@ export function runProcess(
       windowsHide: true,
       windowsVerbatimArguments: resolved.verbatim,
       stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
+      env: resolved.extraEnv ? { ...process.env, ...resolved.extraEnv } : process.env,
     });
     opts.onChild?.(child);
     const finish = (result: ProcessResult) => {
