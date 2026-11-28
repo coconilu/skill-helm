@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import { detectOwnerAdapter, getAdapter, loadAdapters } from "./adapters";
+import {
+  defaultInitTargets,
+  detectOwnerAdapter,
+  getAdapter,
+  loadAdapters,
+  overlappingAdapters,
+} from "./adapters";
 import { findUpwards, syncConcepts } from "./concepts";
 import { parseSkillMd, serializeSkillMd } from "./frontmatter";
 import { lintDir } from "./lint";
@@ -200,7 +206,10 @@ export function adoptSkill(
   return { summary: getSkill(name).summary, conflicts };
 }
 
-export function enableSkill(name: string, adapterIds: string[]): { results: TargetResult[] } {
+export function enableSkill(
+  name: string,
+  adapterIds: string[],
+): { results: TargetResult[]; autoDisabled?: string[] } {
   const target = skillDir(name);
   if (!fs.existsSync(target))
     throw new Error(`库存中不存在 Skill: ${name}（可先 create 或 adopt）`);
@@ -221,15 +230,38 @@ export function enableSkill(name: string, adapterIds: string[]): { results: Targ
       return { adapter: id, state: "error", message: (err as Error).message };
     }
   });
+  // 互斥：目录效果重叠的适配器（如 agents-shared 与 codex/kimi-code）自动摘除，防止 Agent 同名重复加载
+  const allAdapters = loadAdapters();
+  const succeeded = results.filter((r) => r.state !== "error").map((r) => r.adapter);
+  const toDisable = new Set<string>();
+  for (const id of succeeded) {
+    for (const ov of overlappingAdapters(id, allAdapters)) {
+      if (!adapterIds.includes(ov)) toDisable.add(ov);
+    }
+  }
+  const autoDisabled: string[] = [];
+  for (const ovId of toDisable) {
+    const ovAdapter = allAdapters.find((a) => a.id === ovId);
+    if (!ovAdapter) continue;
+    const lp = linkPathFor(ovAdapter, name);
+    if (inspectLink(lp, target) === "ok") {
+      try {
+        if (removeLink(lp)) autoDisabled.push(ovId);
+      } catch {
+        /* 自动摘除失败不阻塞主流程 */
+      }
+    }
+  }
   updateRegistry((reg) => {
     const m = (reg.skills[name] ??= defaultMeta());
     m.enabledIn = actualEnabledIn(name, target);
     m.updatedAt = nowIso();
   });
   recordEvent("enable", name, {
-    to: results.filter((r) => r.state !== "error").map((r) => r.adapter),
+    to: succeeded,
+    ...(autoDisabled.length > 0 ? { autoDisabled } : {}),
   });
-  return { results };
+  return autoDisabled.length > 0 ? { results, autoDisabled } : { results };
 }
 
 export function disableSkill(name: string, adapterIds: string[]): { results: TargetResult[] } {
@@ -402,10 +434,7 @@ export function initPlatform(): { concepts: string[]; enableResults: TargetResul
     m.source = "repo";
     m.updatedAt = nowIso();
   });
-  const { results } = enableSkill(
-    "skill-helm",
-    loadAdapters().map((a) => a.id),
-  );
+  const { results } = enableSkill("skill-helm", defaultInitTargets());
   recordEvent("init", "skill-helm", { concepts });
   return { concepts, enableResults: results };
 }

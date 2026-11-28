@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { loadAdapters } from "./adapters";
@@ -315,4 +315,59 @@ export function probeManagerVersion(managedBy: string): ManagerVersionInfo {
 
 export function probeManagerVersions(): Record<string, ManagerVersionInfo> {
   return Object.fromEntries(THIRD_PARTY_MANAGERS.map((m) => [m.id, probeManagerVersion(m.id)]));
+}
+
+/** 异步探测单个托管方版本：供 HTTP Server 使用，避免 spawnSync 阻塞事件循环。 */
+export function probeManagerVersionAsync(managedBy: string): Promise<ManagerVersionInfo> {
+  const m = getManager(managedBy);
+  if (!m.versionProbe) return Promise.resolve({ current: null, latest: null });
+  const probe = m.versionProbe;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (current: string | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ current, latest: null });
+    };
+    let stdout = "";
+    let stderr = "";
+    const child = spawn(
+      process.platform === "win32" ? [probe.cmd, ...probe.args].join(" ") : probe.cmd,
+      process.platform === "win32" ? [] : probe.args,
+      {
+        windowsHide: true,
+        shell: process.platform === "win32",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+      finish(null);
+    }, probe.timeoutMs ?? 8000);
+    child.stdout?.on("data", (c: Buffer) => {
+      stdout += c.toString("utf8");
+    });
+    child.stderr?.on("data", (c: Buffer) => {
+      stderr += c.toString("utf8");
+    });
+    child.on("error", () => finish(null));
+    child.on("close", () => {
+      const text = `${stdout}\n${stderr}`;
+      const found = text.match(/(\d+\.\d+\.\d+(?:[-+][\w.]+)?)/);
+      finish(found ? found[1]! : null);
+    });
+  });
+}
+
+/** 并发异步探测全部托管方版本。 */
+export async function probeManagerVersionsAsync(): Promise<Record<string, ManagerVersionInfo>> {
+  const entries = await Promise.all(
+    THIRD_PARTY_MANAGERS.map(async (m) => [m.id, await probeManagerVersionAsync(m.id)] as const),
+  );
+  return Object.fromEntries(entries);
 }

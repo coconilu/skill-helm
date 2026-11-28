@@ -9,12 +9,21 @@ import { assertValidName, readSkillInfo } from "./skills";
 import { ensureStore, skillDir } from "./store";
 import type { LintIssue } from "./types";
 
-const UA = { "User-Agent": "skill-helm", Accept: "application/vnd.github+json" };
+function requestHeaders(): Record<string, string> {
+  const token = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
+  return token
+    ? {
+        "User-Agent": "skill-helm",
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+      }
+    : { "User-Agent": "skill-helm", Accept: "application/vnd.github+json" };
+}
 
 function httpsGet(url: string, redirects = 5): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
     https
-      .get(url, { headers: UA }, (res) => {
+      .get(url, { headers: requestHeaders() }, (res) => {
         const status = res.statusCode ?? 0;
         if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirects > 0) {
           res.resume();
@@ -67,9 +76,11 @@ export async function searchGitHub(query: string, limit = 10): Promise<MarketCan
       defaultBranch: it.default_branch ?? "main",
     }));
   };
-  const byTopic = await run(`${query} topic:agent-skills`);
-  const byName = await run(`${query} in:description skills in:name`);
-  const byReadme = await run(`${query} SKILL.md in:readme`);
+  const [byTopic, byName, byReadme] = await Promise.all([
+    run(`${query} topic:agent-skills`),
+    run(`${query} in:description skills in:name`),
+    run(`${query} SKILL.md in:readme`),
+  ]);
   const seen = new Set<string>();
   return [...byTopic, ...byName, ...byReadme]
     .filter((c) => {

@@ -19,6 +19,35 @@ interface ProcessOptions {
   onChild?: (child: ReturnType<typeof spawn>) => void;
 }
 
+/**
+ * Windows 下 npm 全局 CLI（如 codex.cmd）是 .cmd/.bat 包装脚本，
+ * 不带 shell 直接 spawn 会报 ENOENT；先在 PATH 中解析真实后缀，仅对 .cmd/.bat 用 cmd.exe 启动。
+ */
+export function resolveWindowsCommand(command: string): { file: string; argsPrefix: string[] } {
+  if (process.platform !== "win32") return { file: command, argsPrefix: [] };
+  if (/\.(cmd|bat)$/i.test(command)) {
+    return { file: process.env.ComSpec || "cmd.exe", argsPrefix: ["/d", "/s", "/c", command] };
+  }
+  if (path.extname(command)) return { file: command, argsPrefix: [] };
+  const hasSep = command.includes("/") || command.includes("\\");
+  const searchDirs = hasSep
+    ? [path.dirname(command)]
+    : (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const base = hasSep ? path.basename(command) : command;
+  for (const dir of searchDirs) {
+    for (const ext of [".exe", ".com", ".cmd", ".bat"]) {
+      const full = path.join(dir, base + ext);
+      if (fs.existsSync(full)) {
+        if (ext === ".cmd" || ext === ".bat") {
+          return { file: process.env.ComSpec || "cmd.exe", argsPrefix: ["/d", "/s", "/c", full] };
+        }
+        return { file: full, argsPrefix: [] };
+      }
+    }
+  }
+  return { file: command, argsPrefix: [] };
+}
+
 export function runProcess(
   command: string,
   args: string[],
@@ -29,7 +58,8 @@ export function runProcess(
     let stderr = "";
     let settled = false;
     const log = opts.logPath ? fs.createWriteStream(opts.logPath, { flags: "a" }) : null;
-    const child = spawn(command, args, {
+    const resolved = resolveWindowsCommand(command);
+    const child = spawn(resolved.file, [...resolved.argsPrefix, ...args], {
       cwd: opts.cwd,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],

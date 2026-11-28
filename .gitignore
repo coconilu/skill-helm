@@ -1,6 +1,7 @@
 node_modules/
 dist/
 target/
+.tower/
 .DS_Store
 Thumbs.db
 *.log

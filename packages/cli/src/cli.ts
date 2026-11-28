@@ -15,7 +15,7 @@ const HELP = `skill-helm — Agent 无关的 Skill 管理
   create <name> --description "..." [--category a,b] [--group g1,g2] [--tags t1,t2]
   update <name> [--description "..."] [--category a,b] [--group g1,g2] [--tags t1,t2]
   adopt <path> [--name n] [--from agent]
-  enable <name> --to codex,kimi-code
+  enable <name> --to codex,kimi-code,antigravity
   disable <name> --from codex
   rm <name>
   categorize <name> --set a,b
@@ -266,12 +266,19 @@ function main(argv: string[]): void {
               : "缺少 --from（如 --from codex）",
           );
         }
-        const { results } =
+        const result: { results: core.TargetResult[]; autoDisabled?: string[] } =
           cmd === "enable" ? core.enableSkill(name, targets) : core.disableSkill(name, targets);
+        const { results, autoDisabled } = result;
         if (values.json) {
-          printJson({ results });
+          printJson(result);
           if (results.some((r) => r.state === "error")) process.exit(1);
-        } else if (printTargets(results)) process.exit(1);
+        } else {
+          const failed = printTargets(results);
+          if (autoDisabled && autoDisabled.length > 0) {
+            process.stdout.write(`- 已自动关闭重叠适配器: ${autoDisabled.join(", ")}\n`);
+          }
+          if (failed) process.exit(1);
+        }
         return;
       }
       case "rm": {
