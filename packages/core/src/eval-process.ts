@@ -20,15 +20,37 @@ interface ProcessOptions {
 }
 
 /**
+ * 为 cmd.exe /d /s /c 构造安全参数：
+ * 每个参数强制用双引号包裹（防止含 & | ( ) < > 但无空格的路径被 cmd 拆成多条命令），
+ * 并转义内部引号与百分号，配合 windowsVerbatimArguments 保持参数边界。
+ */
+function quoteCmdToken(token: string): string {
+  const escaped = token
+    .replace(/(\\*)"/g, '$1$1\\"')
+    .replace(/(\\*)$/, "$1$1")
+    .replace(/%/g, "%%");
+  return `"${escaped}"`;
+}
+
+/**
  * Windows 下 npm 全局 CLI（如 codex.cmd）是 .cmd/.bat 包装脚本，
  * 不带 shell 直接 spawn 会报 ENOENT；先在 PATH 中解析真实后缀，仅对 .cmd/.bat 用 cmd.exe 启动。
  */
-export function resolveWindowsCommand(command: string): { file: string; argsPrefix: string[] } {
-  if (process.platform !== "win32") return { file: command, argsPrefix: [] };
-  if (/\.(cmd|bat)$/i.test(command)) {
-    return { file: process.env.ComSpec || "cmd.exe", argsPrefix: ["/d", "/s", "/c", command] };
-  }
-  if (path.extname(command)) return { file: command, argsPrefix: [] };
+export function resolveWindowsCommand(
+  command: string,
+  args: string[] = [],
+): { file: string; spawnArgs: string[]; verbatim: boolean } {
+  if (process.platform !== "win32") return { file: command, spawnArgs: args, verbatim: false };
+  const wrapBatch = (batchPath: string) => {
+    const cmdLine = [quoteCmdToken(batchPath), ...args.map(quoteCmdToken)].join(" ");
+    return {
+      file: process.env.ComSpec || "cmd.exe",
+      spawnArgs: ["/d", "/s", "/c", `"${cmdLine}"`],
+      verbatim: true,
+    };
+  };
+  if (/\.(cmd|bat)$/i.test(command)) return wrapBatch(command);
+  if (path.extname(command)) return { file: command, spawnArgs: args, verbatim: false };
   const hasSep = command.includes("/") || command.includes("\\");
   const searchDirs = hasSep
     ? [path.dirname(command)]
@@ -38,14 +60,12 @@ export function resolveWindowsCommand(command: string): { file: string; argsPref
     for (const ext of [".exe", ".com", ".cmd", ".bat"]) {
       const full = path.join(dir, base + ext);
       if (fs.existsSync(full)) {
-        if (ext === ".cmd" || ext === ".bat") {
-          return { file: process.env.ComSpec || "cmd.exe", argsPrefix: ["/d", "/s", "/c", full] };
-        }
-        return { file: full, argsPrefix: [] };
+        if (ext === ".cmd" || ext === ".bat") return wrapBatch(full);
+        return { file: full, spawnArgs: args, verbatim: false };
       }
     }
   }
-  return { file: command, argsPrefix: [] };
+  return { file: command, spawnArgs: args, verbatim: false };
 }
 
 export function runProcess(
@@ -58,10 +78,11 @@ export function runProcess(
     let stderr = "";
     let settled = false;
     const log = opts.logPath ? fs.createWriteStream(opts.logPath, { flags: "a" }) : null;
-    const resolved = resolveWindowsCommand(command);
-    const child = spawn(resolved.file, [...resolved.argsPrefix, ...args], {
+    const resolved = resolveWindowsCommand(command, args);
+    const child = spawn(resolved.file, resolved.spawnArgs, {
       cwd: opts.cwd,
       windowsHide: true,
+      windowsVerbatimArguments: resolved.verbatim,
       stdio: ["pipe", "pipe", "pipe"],
       env: process.env,
     });

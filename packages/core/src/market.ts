@@ -9,25 +9,33 @@ import { assertValidName, readSkillInfo } from "./skills";
 import { ensureStore, skillDir } from "./store";
 import type { LintIssue } from "./types";
 
-function requestHeaders(): Record<string, string> {
+function requestHeaders(targetUrl: string): Record<string, string> {
+  const base: Record<string, string> = {
+    "User-Agent": "skill-helm",
+    Accept: "application/vnd.github+json",
+  };
   const token = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || "").trim();
-  return token
-    ? {
-        "User-Agent": "skill-helm",
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${token}`,
-      }
-    : { "User-Agent": "skill-helm", Accept: "application/vnd.github+json" };
+  if (!token) return base;
+  try {
+    const host = new URL(targetUrl).hostname.toLowerCase();
+    if (host === "api.github.com") {
+      base.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    /* 非法 URL 不附加凭据 */
+  }
+  return base;
 }
 
 function httpsGet(url: string, redirects = 5): Promise<{ status: number; body: Buffer }> {
   return new Promise((resolve, reject) => {
     https
-      .get(url, { headers: requestHeaders() }, (res) => {
+      .get(url, { headers: requestHeaders(url) }, (res) => {
         const status = res.statusCode ?? 0;
         if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirects > 0) {
           res.resume();
-          resolve(httpsGet(res.headers.location, redirects - 1));
+          const nextUrl = new URL(res.headers.location, url).toString();
+          resolve(httpsGet(nextUrl, redirects - 1));
           return;
         }
         const chunks: Buffer[] = [];

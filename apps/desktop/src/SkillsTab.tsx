@@ -49,29 +49,31 @@ export default function SkillsTab({ meta, refresh, refreshKey }: Props) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey 为刻意多带的依赖，用作刷新触发器，effect 本身不消费
   useEffect(loadCatalog, [loadCatalog, refreshKey]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey 为刻意多带的依赖，用作刷新触发器
   useEffect(() => {
     if (evalSelection) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = () => {
       api
         .evalRuns()
         .then((runs) => {
+          if (cancelled) return;
           const top = runs[0] ?? null;
           setLatestEval(top);
           const active = top !== null && ["preparing", "queued", "running"].includes(top.status);
-          if (!active && timer) {
-            clearInterval(timer);
-            timer = null;
-          }
+          timer = setTimeout(poll, active ? 2000 : 15000);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!cancelled) timer = setTimeout(poll, 15000);
+        });
     };
     poll();
-    timer = setInterval(poll, 2000);
     return () => {
-      if (timer) clearInterval(timer);
+      cancelled = true;
+      if (timer) clearTimeout(timer);
     };
-  }, [evalSelection]);
+  }, [evalSelection, refreshKey]);
 
   /** 更新过滤条件，同时清空批量选择，避免选中项被过滤隐藏后误操作。 */
   const updateFilter = (f: SkillFilter) => {

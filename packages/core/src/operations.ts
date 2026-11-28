@@ -213,7 +213,20 @@ export function enableSkill(
   const target = skillDir(name);
   if (!fs.existsSync(target))
     throw new Error(`库存中不存在 Skill: ${name}（可先 create 或 adopt）`);
-  const results: TargetResult[] = adapterIds.map((id) => {
+  const uniqueIds = [...new Set(adapterIds)];
+  const allAdapters = loadAdapters();
+  for (const id of uniqueIds) getAdapter(id);
+  for (let i = 0; i < uniqueIds.length; i++) {
+    const id = uniqueIds[i]!;
+    const overlaps = overlappingAdapters(id, allAdapters);
+    const conflictInRequest = uniqueIds.slice(i + 1).find((other) => overlaps.includes(other));
+    if (conflictInRequest) {
+      throw new Error(
+        `不能同时启用目录重叠的适配器: ${id} 与 ${conflictInRequest}（两者效果重叠，请只选其一）`,
+      );
+    }
+  }
+  const results: TargetResult[] = uniqueIds.map((id) => {
     const a = getAdapter(id);
     const lp = linkPathFor(a, name);
     const state = inspectLink(lp, target);
@@ -231,12 +244,11 @@ export function enableSkill(
     }
   });
   // 互斥：目录效果重叠的适配器（如 agents-shared 与 codex/kimi-code）自动摘除，防止 Agent 同名重复加载
-  const allAdapters = loadAdapters();
   const succeeded = results.filter((r) => r.state !== "error").map((r) => r.adapter);
   const toDisable = new Set<string>();
   for (const id of succeeded) {
     for (const ov of overlappingAdapters(id, allAdapters)) {
-      if (!adapterIds.includes(ov)) toDisable.add(ov);
+      if (!uniqueIds.includes(ov)) toDisable.add(ov);
     }
   }
   const autoDisabled: string[] = [];

@@ -490,18 +490,14 @@ export default function EvalPanel({ selection, onClose }: Props) {
                       disabled={!suite.managed}
                       rows={2}
                       value={selectedCase.mustContain.join("\n")}
-                      onChange={(e) =>
-                        updateCase({ mustContain: e.target.value.split("\n").filter(Boolean) })
-                      }
+                      onChange={(e) => updateCase({ mustContain: e.target.value.split("\n") })}
                     />
                     <label>不得包含（每行一个，可选）</label>
                     <textarea
                       disabled={!suite.managed}
                       rows={2}
                       value={selectedCase.mustNotContain.join("\n")}
-                      onChange={(e) =>
-                        updateCase({ mustNotContain: e.target.value.split("\n").filter(Boolean) })
-                      }
+                      onChange={(e) => updateCase({ mustNotContain: e.target.value.split("\n") })}
                     />
                     <div className="eval-actions">
                       <button

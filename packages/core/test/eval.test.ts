@@ -6,6 +6,7 @@ import {
   EvalManager,
   parseEvalOutput,
   readEvalSuite,
+  runProcess,
   saveEvalSuite,
   type EvalCaseInput,
   type EvalEnvironment,
@@ -122,6 +123,38 @@ describe("eval suite", () => {
     fs.rmSync(path.join(path.dirname(saved.configPath), "skill-helm.json"));
     expect(readEvalSuite("custom").managed).toBe(false);
     expect(() => saveEvalSuite("custom", cases("changed"))).toThrow(/不会|自定义/);
+  });
+
+  it("保存时自动过滤 mustContain 与 mustNotContain 中的空行", () => {
+    createSkill({ name: "trim-lines", description: "测试多行断言空行过滤的 Skill" });
+    const c = cases("trim")[0]!;
+    saveEvalSuite("trim-lines", [
+      {
+        ...c,
+        mustContain: ["foo", "", "  ", "bar"],
+        mustNotContain: ["baz", ""],
+      },
+    ]);
+    const loaded = readEvalSuite("trim-lines").cases[0]!;
+    expect(loaded.mustContain).toEqual(["foo", "bar"]);
+    expect(loaded.mustNotContain).toEqual(["baz"]);
+  });
+
+  it("runProcess 在 Windows 下安全调用含空格路径的 .cmd 且保持含 & 参数边界", async () => {
+    if (process.platform !== "win32") return;
+    const binDir = path.join(env.root, "dir with spaces");
+    fs.mkdirSync(binDir, { recursive: true });
+    const cmdFile = path.join(binDir, "echo-arg.cmd");
+    const scriptFile = path.join(binDir, "dump-args.js");
+    fs.writeFileSync(
+      scriptFile,
+      "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n",
+      "utf8",
+    );
+    fs.writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${scriptFile}" %*\r\n`, "utf8");
+    const res = await runProcess(cmdFile, ["path&with&amp", "hello world"]);
+    expect(res.code).toBe(0);
+    expect(JSON.parse(res.stdout)).toEqual(["path&with&amp", "hello world"]);
   });
 });
 

@@ -136,6 +136,13 @@ describe("enable / disable", () => {
       "agents-shared",
       "antigravity",
     ]);
+
+    // 同一请求内同时传入互斥适配器时直接拒绝，不改写现有启用状态
+    expect(() => enableSkill("overlap-demo", ["agents-shared", "codex"])).toThrow(/目录重叠/);
+    expect(getSkill("overlap-demo").summary.enabledIn.sort()).toEqual([
+      "agents-shared",
+      "antigravity",
+    ]);
   });
 
   it("仓库 adapters/*.json 与 DEFAULT_ADAPTERS 保持严格对齐", () => {
