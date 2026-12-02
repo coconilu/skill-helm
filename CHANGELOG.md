@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.0（2026-12-02）
+
+- feat: 新增 antigravity 适配器并收敛 covers 互斥与跨平台改进 (#23, #24) (#25)
+
 ## v0.2.0（2026-11-20）
 
 - feat(eval): 新增本地 Codex 批量 Skill 评测 (#21)
