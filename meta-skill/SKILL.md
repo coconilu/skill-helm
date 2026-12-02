@@ -63,6 +63,6 @@ skill-helm history status --json                           # 历史记录（可�
 
 ## 注意
 
-- enable/disable 的 `<agents>` 为逗号分隔的适配器 id；内置有 `codex`（`~/.codex/skills`）、`kimi-code`（`~/.kimi-code/skills`）、`antigravity`（`~/.gemini/config/skills`）、`agents-shared`（`~/.agents/skills`，覆盖 `codex` 与 `kimi-code`）。
-- adopt 会移动目录进库存并在原位置留下联接；如报告其他 agent 下有同名真实目录冲突，先把冲突情况告知用户，不要擅自处理。
+- enable/disable 的 `<agents>` 为逗号分隔的适配器 id；内置有 `codex`（`~/.codex/skills`）、`kimi-code`（`~/.kimi-code/skills`）、`antigravity`（通过 `~/.gemini/config/skills.json` 的 `include_only` 直接引用库存真实目录）、`agents-shared`（`~/.agents/skills`，覆盖 `codex` 与 `kimi-code`）。
+- adopt 会把目录移入库存：目录联接型适配器（`codex`、`kimi-code`、`agents-shared`）会在原位置留下联接；清单型适配器（`antigravity`）会在 `~/.gemini/config/skills.json` 中登记 `include_only`，原目录不再保留，后续请直接访问库存目录。如报告其他 agent 下有同名真实目录冲突，先把冲突情况告知用户，不要擅自处理。
 - search/install 需要访问 GitHub；网络不通时如实告知用户，不要编造搜索结果。

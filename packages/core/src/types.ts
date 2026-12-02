@@ -3,6 +3,12 @@
 export interface AdapterConfig {
   id: string;
   skillsDir: string;
+  /**
+   * 可选声明式清单路径（如 Antigravity 的 ~/.gemini/config/skills.json）。
+   * 设置后 enable/disable 通过维护清单中指向库存 skills 目录的 include_only 生效，
+   * 避免 Windows Junction 被扫描器忽略且无需复制文件。
+   */
+  manifestPath?: string;
   /** 该目录会被哪些 agent（适配器 id）读取。启用它与启用被覆盖的适配器效果重叠，UI/调用方应互斥处理。 */
   covers?: string[];
 }

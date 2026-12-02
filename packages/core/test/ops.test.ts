@@ -153,11 +153,13 @@ describe("enable / disable", () => {
         const raw = JSON.parse(fs.readFileSync(path.join(repoAdaptersDir, f), "utf8")) as {
           id: string;
           skillsDir: string;
+          manifestPath?: string;
           covers?: string[];
         };
         return {
           id: raw.id,
           skillsDir: raw.skillsDir,
+          ...(raw.manifestPath ? { manifestPath: raw.manifestPath } : {}),
           ...(raw.covers ? { covers: raw.covers } : {}),
         };
       })
@@ -166,10 +168,150 @@ describe("enable / disable", () => {
       .map((a) => ({
         id: a.id,
         skillsDir: a.skillsDir,
+        ...(a.manifestPath ? { manifestPath: a.manifestPath } : {}),
         ...(a.covers ? { covers: a.covers } : {}),
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
     expect(fromFiles).toEqual(fromDefaults);
+  });
+
+  it("manifest 适配器通过 skills.json 的 include_only 启停、保留其他条目并清理旧 Junction", () => {
+    const adaptersDir = path.join(env.root, "adapters");
+    const manifestPath = path.join(env.root, "antigravity-config", "skills.json");
+    const skillsDir = path.join(env.root, "antigravity-config", "skills");
+    fs.writeFileSync(
+      path.join(adaptersDir, "antigravity.json"),
+      JSON.stringify({ id: "antigravity", skillsDir, manifestPath }),
+    );
+    // 预先写入用户已有配置（含 inherits 与其他 entries），验证不会被覆盖
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          inherits: [{ path: "/team/skills.json" }],
+          entries: [{ path: "/other/skills" }],
+        },
+        null,
+        2,
+      ),
+    );
+
+    createSkill({ name: "demo-a", description: "用于验证 manifest 模式的 skill A" });
+    createSkill({ name: "demo-b", description: "用于验证 manifest 模式的 skill B" });
+
+    // 模拟旧版本曾留下的 Junction，验证启用 manifest 模式后自动清理
+    const legacyLink = path.join(skillsDir, "demo-a");
+    fs.mkdirSync(skillsDir, { recursive: true });
+    fs.symlinkSync(skillDir("demo-a"), legacyLink, "junction");
+
+    const r1 = enableSkill("demo-a", ["antigravity"]);
+    expect(r1.results).toEqual([{ adapter: "antigravity", state: "ok" }]);
+    expect(fs.existsSync(legacyLink)).toBe(false);
+    expect(getSkill("demo-a").summary.enabledIn).toEqual(["antigravity"]);
+
+    // 幂等启用
+    expect(enableSkill("demo-a", ["antigravity"]).results[0]?.state).toBe("already");
+
+    // 再启用第二个 skill，保留其他用户条目与 inherits
+    enableSkill("demo-b", ["antigravity"]);
+    const afterEnable = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      inherits: { path: string }[];
+      entries: { path: string; include_only?: string[] }[];
+    };
+    expect(afterEnable.inherits).toEqual([{ path: "/team/skills.json" }]);
+    expect(afterEnable.entries).toHaveLength(2);
+    expect(afterEnable.entries[0]).toEqual({ path: "/other/skills" });
+    expect(afterEnable.entries[1]?.include_only).toEqual(["demo-a", "demo-b"]);
+
+    // 启用中拒绝 rm
+    expect(() => removeSkill("demo-a")).toThrow(/禁用/);
+
+    // 逐个禁用：全部禁用后移除库存条目，但保留用户的其他条目
+    disableSkill("demo-a", ["antigravity"]);
+    expect(getSkill("demo-a").summary.enabledIn).toEqual([]);
+    expect(getSkill("demo-b").summary.enabledIn).toEqual(["antigravity"]);
+    disableSkill("demo-b", ["antigravity"]);
+    const afterDisable = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      entries: { path: string; include_only?: string[] }[];
+    };
+    expect(afterDisable.entries).toEqual([{ path: "/other/skills" }]);
+
+    // 外部删掉 manifest 导致漂移，doctor(true) 可自动恢复
+    enableSkill("demo-a", ["antigravity"]);
+    fs.rmSync(manifestPath);
+    const issues = doctor(true);
+    expect(issues.some((i) => i.type === "link-drift" && i.name === "demo-a" && i.fixed)).toBe(
+      true,
+    );
+    expect(getSkill("demo-a").summary.enabledIn).toEqual(["antigravity"]);
+  });
+
+  it("manifest 适配器遇到全量挂载库存条目或 skillsDir 真实目录冲突时报错不覆盖", () => {
+    const adaptersDir = path.join(env.root, "adapters");
+    const manifestPath = path.join(env.root, "ag2", "skills.json");
+    const skillsDir = path.join(env.root, "ag2", "skills");
+    fs.writeFileSync(
+      path.join(adaptersDir, "antigravity.json"),
+      JSON.stringify({ id: "antigravity", skillsDir, manifestPath }),
+    );
+    createSkill({ name: "demo-c", description: "冲突测试 skill" });
+
+    // 1. skillsDir 中有同名真实目录
+    writeSkill(path.join(skillsDir, "demo-c"), "demo-c");
+    const c1 = enableSkill("demo-c", ["antigravity"]);
+    expect(c1.results[0]?.state).toBe("error");
+    expect(c1.results[0]?.message).toContain("真实目录");
+    fs.rmSync(path.join(skillsDir, "demo-c"), { recursive: true, force: true });
+
+    // 2. skills.json 中用户手动全量挂载了库存目录（无 include_only）：拒绝启用且 rm 同样拦截
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({ entries: [{ path: path.dirname(skillDir("demo-c")) }] }),
+    );
+    const c2 = enableSkill("demo-c", ["antigravity"]);
+    expect(c2.results[0]?.state).toBe("error");
+    expect(c2.results[0]?.message).toContain("全量挂载");
+    expect(() => removeSkill("demo-c")).toThrow(/禁用|引用/);
+
+    // 3. 顶层或条目 exclude 排除该 Skill 时报告冲突，不误报 ok
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        exclude: ["demo-c"],
+        entries: [{ path: path.dirname(skillDir("demo-c")), include_only: ["demo-c"] }],
+      }),
+    );
+    const c3 = enableSkill("demo-c", ["antigravity"]);
+    expect(c3.results[0]?.state).toBe("error");
+    expect(c3.results[0]?.message).toContain("exclude");
+
+    // 4. 多个指向库存根目录的重复条目：disable/enable 均报冲突不漏管
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        entries: [
+          { path: path.dirname(skillDir("demo-c")), include_only: ["other"] },
+          { path: path.dirname(skillDir("demo-c")), include_only: ["demo-c"] },
+        ],
+      }),
+    );
+    const c4 = disableSkill("demo-c", ["antigravity"]);
+    expect(c4.results[0]?.state).toBe("error");
+    expect(c4.results[0]?.message).toContain("多个");
+
+    // 5. entries 类型错误时拒绝覆盖用户文件，且 adopt 预检失败不移动源目录
+    fs.writeFileSync(manifestPath, JSON.stringify({ entries: { bad: true } }));
+    const c5 = enableSkill("demo-c", ["antigravity"]);
+    expect(c5.results[0]?.state).toBe("error");
+    expect(JSON.parse(fs.readFileSync(manifestPath, "utf8"))).toEqual({ entries: { bad: true } });
+
+    const adoptSrc = path.join(skillsDir, "adopt-keep");
+    writeSkill(adoptSrc, "adopt-keep");
+    expect(() => adoptSkill(adoptSrc)).toThrow(/entries/);
+    expect(fs.existsSync(adoptSrc)).toBe(true);
+    expect(fs.existsSync(skillDir("adopt-keep"))).toBe(false);
   });
 });
 

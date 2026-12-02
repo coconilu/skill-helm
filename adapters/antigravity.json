@@ -1,5 +1,6 @@
 {
   "id": "antigravity",
   "skillsDir": "~/.gemini/config/skills",
-  "note": "Antigravity 用户级全局 skills 目录"
+  "manifestPath": "~/.gemini/config/skills.json",
+  "note": "Antigravity 全局配置：通过 skills.json 的 include_only 直接引用库存真实目录（避免 Windows Junction 被扫描器跳过），并保留 ~/.gemini/config/skills 用于发现未收编目录"
 }

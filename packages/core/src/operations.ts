@@ -10,7 +10,17 @@ import {
 import { findUpwards, syncConcepts } from "./concepts";
 import { parseSkillMd, serializeSkillMd } from "./frontmatter";
 import { lintDir } from "./lint";
-import { createLink, inspectLink, linkPathFor, removeLink, samePath } from "./links";
+import {
+  assertManifestReady,
+  disableAdapterTarget,
+  enableAdapterTarget,
+  inspectAdapterDetail,
+  inspectAdapterTarget,
+  inspectLink,
+  linkPathFor,
+  samePath,
+  targetPathFor,
+} from "./links";
 import { loadRegistry, updateRegistry } from "./registry";
 import { recordEvent } from "./history";
 import { assertValidName, createSkillPackage, readSkillInfo } from "./skills";
@@ -33,10 +43,10 @@ function defaultMeta(): SkillMeta {
   };
 }
 
-/** 从磁盘实际联接状态重算启用列表，让 registry 始终跟随事实。 */
+/** 从磁盘实际联接/清单状态重算启用列表，让 registry 始终跟随事实。 */
 function actualEnabledIn(name: string, target: string): string[] {
   return loadAdapters()
-    .filter((a) => inspectLink(linkPathFor(a, name), target) === "ok")
+    .filter((a) => inspectAdapterTarget(a, name, target) === "ok")
     .map((a) => a.id);
 }
 
@@ -54,8 +64,8 @@ function toSummary(name: string, meta: SkillMeta | undefined, registered: boolea
   const info = readSkillInfo(dir);
   const links = loadAdapters().map((a) => ({
     adapter: a.id,
-    path: linkPathFor(a, name),
-    state: inspectLink(linkPathFor(a, name), dir),
+    path: targetPathFor(a, name),
+    state: inspectAdapterTarget(a, name, dir),
   }));
   const enabledIn = links.filter((l) => l.state === "ok").map((l) => l.adapter);
   const base = meta ?? defaultMeta();
@@ -181,20 +191,37 @@ export function adoptSkill(
   if (loadRegistry().skills[name]) throw new Error(`注册表中已存在 Skill: ${name}`);
 
   const owner = opts.from ? getAdapter(opts.from) : detectOwnerAdapter(path.dirname(src));
-  const conflicts = loadAdapters()
+  const allAdapters = loadAdapters();
+  if (owner) assertManifestReady(owner, name, target);
+  const conflicts = allAdapters
     .filter((a) => !owner || a.id !== owner.id)
     .map((a) => ({ adapter: a.id, path: linkPathFor(a, name) }))
     .filter((c) => inspectLink(c.path, target) === "conflict");
 
   ensureStore();
-  try {
-    fs.renameSync(src, target);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
-    fs.cpSync(src, target, { recursive: true });
-    fs.rmSync(src, { recursive: true, force: true });
+  const moveDir = (from: string, to: string): void => {
+    try {
+      fs.renameSync(from, to);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+      fs.cpSync(from, to, { recursive: true });
+      fs.rmSync(from, { recursive: true, force: true });
+    }
+  };
+  moveDir(src, target);
+  if (owner) {
+    try {
+      enableAdapterTarget(owner, name, target, allAdapters);
+    } catch (err) {
+      // 清单或联接写入失败时还原源目录，防止原路径消失且库存留半成品
+      try {
+        moveDir(target, src);
+      } catch {
+        /* 回滚失败保留原错误 */
+      }
+      throw err;
+    }
   }
-  if (owner) createLink(target, linkPathFor(owner, name));
   updateRegistry((reg) => {
     reg.skills[name] = {
       ...defaultMeta(),
@@ -229,15 +256,37 @@ export function enableSkill(
   const results: TargetResult[] = uniqueIds.map((id) => {
     const a = getAdapter(id);
     const lp = linkPathFor(a, name);
-    const state = inspectLink(lp, target);
-    if (state === "ok") return { adapter: id, state: "already" };
-    if (state === "conflict")
-      return { adapter: id, state: "error", message: `${lp} 已被真实目录占用，可先 adopt 收编` };
+    const { state, reason } = inspectAdapterDetail(a, name, target);
+    if (state === "ok") {
+      // manifest 模式下若仍遗留旧版本 Junction，顺手清理
+      if (a.manifestPath && inspectLink(lp, target) === "ok") {
+        try {
+          enableAdapterTarget(a, name, target, allAdapters);
+        } catch {
+          /* 已启用，清理失败不阻塞 */
+        }
+      }
+      return { adapter: id, state: "already" };
+    }
+    if (state === "conflict") {
+      return {
+        adapter: id,
+        state: "error",
+        message: reason ?? `${lp} 已被真实目录占用，可先 adopt 收编`,
+      };
+    }
     if (state === "foreign")
-      return { adapter: id, state: "error", message: `${lp} 是指向别处的联接，请人工处理` };
+      return {
+        adapter: id,
+        state: "error",
+        message: reason ?? `${lp} 是指向别处的联接，请人工处理`,
+      };
+    if (a.manifestPath && state === "broken") {
+      return { adapter: id, state: "error", message: reason ?? `${a.manifestPath} 清单格式异常` };
+    }
     try {
-      if (state === "broken") fs.rmSync(lp, { force: true });
-      createLink(target, lp);
+      if (!a.manifestPath && state === "broken") fs.rmSync(lp, { force: true });
+      enableAdapterTarget(a, name, target, allAdapters);
       return { adapter: id, state: "ok" };
     } catch (err) {
       return { adapter: id, state: "error", message: (err as Error).message };
@@ -248,7 +297,7 @@ export function enableSkill(
   const enabledPaths = succeeded
     .map((id) => allAdapters.find((a) => a.id === id))
     .filter((a): a is NonNullable<typeof a> => Boolean(a))
-    .map((a) => linkPathFor(a, name));
+    .map((a) => targetPathFor(a, name));
   const toDisable = new Set<string>();
   for (const id of succeeded) {
     for (const ov of overlappingAdapters(id, allAdapters)) {
@@ -259,12 +308,12 @@ export function enableSkill(
   for (const ovId of toDisable) {
     const ovAdapter = allAdapters.find((a) => a.id === ovId);
     if (!ovAdapter) continue;
-    const lp = linkPathFor(ovAdapter, name);
+    const tp = targetPathFor(ovAdapter, name);
     // 若自定义重叠适配器与刚启用的适配器指向同一物理路径，绝不误删刚启用的联接
-    if (enabledPaths.some((p) => samePath(p, lp))) continue;
-    if (inspectLink(lp, target) === "ok") {
+    if (enabledPaths.some((p) => samePath(p, tp))) continue;
+    if (inspectAdapterTarget(ovAdapter, name, target) === "ok") {
       try {
-        if (removeLink(lp)) autoDisabled.push(ovId);
+        if (disableAdapterTarget(ovAdapter, name, target, allAdapters)) autoDisabled.push(ovId);
       } catch (err) {
         results.push({
           adapter: ovId,
@@ -288,17 +337,37 @@ export function enableSkill(
 
 export function disableSkill(name: string, adapterIds: string[]): { results: TargetResult[] } {
   const target = skillDir(name);
+  const allAdapters = loadAdapters();
   const results: TargetResult[] = adapterIds.map((id) => {
     const a = getAdapter(id);
     const lp = linkPathFor(a, name);
-    const state = inspectLink(lp, target);
-    if (state === "missing") return { adapter: id, state: "already" };
-    if (state === "conflict")
-      return { adapter: id, state: "error", message: `${lp} 是真实目录而非联接，未动它` };
+    const { state, reason } = inspectAdapterDetail(a, name, target);
+    if (state === "missing") {
+      // manifest 模式下即便清单里已无该项，若旧 Junction 残留也顺手清理
+      if (a.manifestPath && inspectLink(lp, target) === "ok") {
+        try {
+          const cleaned = disableAdapterTarget(a, name, target, allAdapters);
+          return { adapter: id, state: cleaned ? "ok" : "already" };
+        } catch (err) {
+          return { adapter: id, state: "error", message: (err as Error).message };
+        }
+      }
+      return { adapter: id, state: "already" };
+    }
+    if (state === "conflict") {
+      return {
+        adapter: id,
+        state: "error",
+        message: reason ?? `${lp} 是真实目录而非联接，未动它`,
+      };
+    }
     if (state === "foreign")
-      return { adapter: id, state: "error", message: `${lp} 指向别处，未动它` };
+      return { adapter: id, state: "error", message: reason ?? `${lp} 指向别处，未动它` };
+    if (a.manifestPath && state === "broken") {
+      return { adapter: id, state: "error", message: reason ?? `${a.manifestPath} 清单格式异常` };
+    }
     try {
-      removeLink(lp);
+      disableAdapterTarget(a, name, target, allAdapters);
       return { adapter: id, state: "ok" };
     } catch (err) {
       return { adapter: id, state: "error", message: (err as Error).message };
@@ -328,10 +397,10 @@ export function removeSkill(name: string): void {
     return;
   }
   const active = loadAdapters()
-    .filter((a) => inspectLink(linkPathFor(a, name), dir) === "ok")
+    .filter((a) => inspectAdapterDetail(a, name, dir).referenced)
     .map((a) => a.id);
   if (active.length > 0) {
-    throw new Error(`请先禁用再删除（当前启用于: ${active.join(", ")}）`);
+    throw new Error(`请先禁用或解除引用再删除（当前仍被引用: ${active.join(", ")}）`);
   }
   fs.rmSync(dir, { recursive: true, force: true });
   updateRegistry((reg) => {
@@ -393,10 +462,11 @@ export function doctor(fix: boolean): DoctorIssue[] {
         const a = adapters.find((x) => x.id === id);
         if (!a) continue;
         const lp = linkPathFor(a, name);
-        const st = inspectLink(lp, dir);
+        const st = inspectAdapterTarget(a, name, dir);
         try {
-          if (st === "broken") fs.rmSync(lp, { force: true });
-          if (st === "missing" || st === "broken") createLink(dir, lp);
+          if (!a.manifestPath && st === "broken") fs.rmSync(lp, { force: true });
+          if (st === "missing" || (!a.manifestPath && st === "broken"))
+            enableAdapterTarget(a, name, dir, adapters);
           else fixedAll = false;
         } catch {
           fixedAll = false;
