@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   adoptSkill,
   createSkill,
+  DEFAULT_ADAPTERS,
+  defaultInitTargets,
   disableSkill,
   doctor,
   enableSkill,
@@ -11,6 +13,7 @@ import {
   lintDir,
   listSkills,
   loadRegistry,
+  overlappingAdapters,
   removeSkill,
   skillDir,
   updateSkill,
@@ -85,6 +88,88 @@ describe("enable / disable", () => {
 
   it("enable 不存在的 skill 报错", () => {
     expect(() => enableSkill("ghost", ["codex"])).toThrow(/不存在/);
+  });
+
+  it("启用 covers 重叠适配器时自动关闭被覆盖或覆盖它的适配器，独立适配器不受影响", () => {
+    const adaptersDir = path.join(env.root, "adapters");
+    fs.rmSync(adaptersDir, { recursive: true, force: true });
+    fs.mkdirSync(adaptersDir, { recursive: true });
+    for (const cfg of [
+      { id: "codex", skillsDir: path.join(env.root, "codex-skills") },
+      { id: "kimi-code", skillsDir: path.join(env.root, "kimi-code-skills") },
+      { id: "antigravity", skillsDir: path.join(env.root, "antigravity-skills") },
+      {
+        id: "agents-shared",
+        skillsDir: path.join(env.root, "agents-shared-skills"),
+        covers: ["codex", "kimi-code"],
+      },
+    ]) {
+      fs.writeFileSync(path.join(adaptersDir, `${cfg.id}.json`), JSON.stringify(cfg));
+    }
+
+    expect(overlappingAdapters("agents-shared").sort()).toEqual(["codex", "kimi-code"]);
+    expect(overlappingAdapters("codex")).toEqual(["agents-shared"]);
+    expect(overlappingAdapters("antigravity")).toEqual([]);
+    expect(defaultInitTargets().sort()).toEqual(["agents-shared", "antigravity"]);
+
+    createSkill({ name: "overlap-demo", description: "测试重叠互斥的 skill" });
+    // createSkill 会默认启用 agents-shared
+    expect(getSkill("overlap-demo").summary.enabledIn).toEqual(["agents-shared"]);
+
+    // 启用独立适配器 antigravity：不与 agents-shared 冲突，两者共存
+    const r1 = enableSkill("overlap-demo", ["antigravity"]);
+    expect(r1.autoDisabled).toBeUndefined();
+    expect(getSkill("overlap-demo").summary.enabledIn.sort()).toEqual([
+      "agents-shared",
+      "antigravity",
+    ]);
+
+    // 启用 codex：与 agents-shared 重叠，自动关闭 agents-shared，保留 antigravity
+    const r2 = enableSkill("overlap-demo", ["codex"]);
+    expect(r2.autoDisabled).toEqual(["agents-shared"]);
+    expect(getSkill("overlap-demo").summary.enabledIn.sort()).toEqual(["antigravity", "codex"]);
+
+    // 再次启用 agents-shared：自动关闭 codex，保留 antigravity
+    const r3 = enableSkill("overlap-demo", ["agents-shared"]);
+    expect(r3.autoDisabled).toEqual(["codex"]);
+    expect(getSkill("overlap-demo").summary.enabledIn.sort()).toEqual([
+      "agents-shared",
+      "antigravity",
+    ]);
+
+    // 同一请求内同时传入互斥适配器时直接拒绝，不改写现有启用状态
+    expect(() => enableSkill("overlap-demo", ["agents-shared", "codex"])).toThrow(/目录重叠/);
+    expect(getSkill("overlap-demo").summary.enabledIn.sort()).toEqual([
+      "agents-shared",
+      "antigravity",
+    ]);
+  });
+
+  it("仓库 adapters/*.json 与 DEFAULT_ADAPTERS 保持严格对齐", () => {
+    const repoAdaptersDir = path.resolve(__dirname, "../../../adapters");
+    const files = fs.readdirSync(repoAdaptersDir).filter((f) => f.endsWith(".json"));
+    const fromFiles = files
+      .map((f) => {
+        const raw = JSON.parse(fs.readFileSync(path.join(repoAdaptersDir, f), "utf8")) as {
+          id: string;
+          skillsDir: string;
+          covers?: string[];
+        };
+        return {
+          id: raw.id,
+          skillsDir: raw.skillsDir,
+          ...(raw.covers ? { covers: raw.covers } : {}),
+        };
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
+    const fromDefaults = [...DEFAULT_ADAPTERS]
+      .map((a) => ({
+        id: a.id,
+        skillsDir: a.skillsDir,
+        ...(a.covers ? { covers: a.covers } : {}),
+      }))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    expect(fromFiles).toEqual(fromDefaults);
   });
 });
 

@@ -303,9 +303,9 @@ export async function startServer(opts: { port?: number } = {}): Promise<ServerI
           core.scanThirdParty().filter((c) => !managedBy || c.managedBy === managedBy),
         );
       }
-      // GET /api/thirdparty/versions —— best-effort，可能各花数秒，拿不到返回 null
+      // GET /api/thirdparty/versions —— best-effort 并发异步探测，不阻塞事件循环
       if (req.method === "GET" && url.pathname === "/api/thirdparty/versions") {
-        return sendJson(res, 200, core.probeManagerVersions());
+        return sendJson(res, 200, await core.probeManagerVersionsAsync());
       }
       // GET /api/thirdparty?managedBy=&adapterId=
       if (req.method === "GET" && url.pathname === "/api/thirdparty") {

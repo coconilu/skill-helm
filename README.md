@@ -1,12 +1,10 @@
 # Skill Helm
 
-面向 Codex、Kimi Code 与其他支持 Agent Skills 的客户端的、Agent 无关的 Skill 管理平台。
-
-> 当前状态：产品定义阶段。本文档描述的是目标架构与功能边界，不代表已实现的功能。
+面向 Codex、Kimi Code、Antigravity 与其他支持 Agent Skills 的客户端的、Agent 无关的 Skill 管理平台。
 
 ## 解决什么问题
 
-常用多个 coding agent（如 Codex、Kimi Code）的用户，Skill 分散在各 Agent 自己的目录里；随着数量增长，会频繁需要新增、维护、删除、禁用、分类、分组。已有方案大多是「外部工具管 Skill」——独立的桌面应用、CLI 包管理器或云端注册表——Skill 的创建和维护要离开对话上下文。
+常用多个 coding agent（如 Codex、Kimi Code、Antigravity）的用户，Skill 分散在各 Agent 自己的目录里；随着数量增长，会频繁需要新增、维护、删除、禁用、分类、分组。已有方案大多是「外部工具管 Skill」——独立的桌面应用、CLI 包管理器或云端注册表——Skill 的创建和维护要离开对话上下文。
 
 Skill Helm 换一个方向：**平台本身作为一个 Meta-Skill 注册进各 Agent**，在对话里直接提供新增、更新 Skill 的元能力；同时用一个与 Agent 无关的核心集中维护 Skill 的概念、分类与状态。
 
@@ -72,7 +70,7 @@ pnpm --dir apps/desktop desktop:build   # 打包 NSIS 安装包
 skill-helm list                          # 查看库存
 skill-helm create my-skill --description "什么时候用这个 skill"
 skill-helm adopt ~/.codex/skills/xxx     # 收编散落在 Agent 目录里的 Skill
-skill-helm enable my-skill --to codex,kimi-code
+skill-helm enable my-skill --to codex,kimi-code,antigravity
 skill-helm disable my-skill --from codex # 只摘联接，不删文件
 skill-helm doctor                        # 一致性检查
 skill-helm search "视频字幕"              # 按描述在 GitHub 搜 Skill 仓库
@@ -87,7 +85,7 @@ skill-helm eval run --all --enabled-only  # 串行批量评估全部已启用 Sk
 
 桌面端「我的技能」支持评估所选、评估全部和仅已启用范围。评估分为两步：先生成并审核 `evals/` 用例，再由本地 Codex 通过 [skill-up](https://github.com/alibaba/skill-up) 串行执行。每个用例同时运行有无 Skill 两组，报告展示通过率、提升幅度、失败原因与对照输出；支持取消、失败重试和 Markdown 汇总导出。
 
-运行前需要本地 Codex CLI 已登录，并将 `skill-up` 安装到 `PATH`。语义裁判读取 Codex 的 `model` / `model_provider`，也可用 `SKILL_HELM_CODEX_MODEL` 与 `SKILL_HELM_CODEX_PROVIDER` 覆盖。评测任务、日志和 HTML/JSON 报告保存在 `~/.skill-helm/evals/runs/`，不会把运行产物写进 Skill 源目录。已有自定义 `evals/` 可直接执行，但不能被可视化编辑器覆盖。
+运行前需要本地 Codex CLI 已登录，并将 `skill-up` 安装到 `PATH`。语义裁判读取 Codex 的 `model` / `model_provider`，也可用 `SKILL_HELM_CODEX_MODEL` 与 `SKILL_HELM_CODEX_PROVIDER` 覆盖。评测用例定义保存在对应 Skill 目录的 `evals/` 下（随 Skill 版本化），而评测执行任务、日志和 HTML/JSON 报告保存在 `~/.skill-helm/evals/runs/`，不会把运行报告写进 Skill 源目录。已有自定义 `evals/` 可直接执行，但不能被可视化编辑器覆盖。
 
 ## 里程碑
 

@@ -1,10 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { detectOwnerAdapter, getAdapter, loadAdapters } from "./adapters";
+import {
+  defaultInitTargets,
+  detectOwnerAdapter,
+  getAdapter,
+  loadAdapters,
+  overlappingAdapters,
+} from "./adapters";
 import { findUpwards, syncConcepts } from "./concepts";
 import { parseSkillMd, serializeSkillMd } from "./frontmatter";
 import { lintDir } from "./lint";
-import { createLink, inspectLink, linkPathFor, removeLink } from "./links";
+import { createLink, inspectLink, linkPathFor, removeLink, samePath } from "./links";
 import { loadRegistry, updateRegistry } from "./registry";
 import { recordEvent } from "./history";
 import { assertValidName, createSkillPackage, readSkillInfo } from "./skills";
@@ -200,11 +206,27 @@ export function adoptSkill(
   return { summary: getSkill(name).summary, conflicts };
 }
 
-export function enableSkill(name: string, adapterIds: string[]): { results: TargetResult[] } {
+export function enableSkill(
+  name: string,
+  adapterIds: string[],
+): { results: TargetResult[]; autoDisabled?: string[] } {
   const target = skillDir(name);
   if (!fs.existsSync(target))
     throw new Error(`库存中不存在 Skill: ${name}（可先 create 或 adopt）`);
-  const results: TargetResult[] = adapterIds.map((id) => {
+  const uniqueIds = [...new Set(adapterIds)];
+  const allAdapters = loadAdapters();
+  for (const id of uniqueIds) getAdapter(id);
+  for (let i = 0; i < uniqueIds.length; i++) {
+    const id = uniqueIds[i]!;
+    const overlaps = overlappingAdapters(id, allAdapters);
+    const conflictInRequest = uniqueIds.slice(i + 1).find((other) => overlaps.includes(other));
+    if (conflictInRequest) {
+      throw new Error(
+        `不能同时启用目录重叠的适配器: ${id} 与 ${conflictInRequest}（两者效果重叠，请只选其一）`,
+      );
+    }
+  }
+  const results: TargetResult[] = uniqueIds.map((id) => {
     const a = getAdapter(id);
     const lp = linkPathFor(a, name);
     const state = inspectLink(lp, target);
@@ -221,15 +243,47 @@ export function enableSkill(name: string, adapterIds: string[]): { results: Targ
       return { adapter: id, state: "error", message: (err as Error).message };
     }
   });
+  // 互斥：目录效果重叠的适配器（如 agents-shared 与 codex/kimi-code）自动摘除，防止 Agent 同名重复加载
+  const succeeded = results.filter((r) => r.state !== "error").map((r) => r.adapter);
+  const enabledPaths = succeeded
+    .map((id) => allAdapters.find((a) => a.id === id))
+    .filter((a): a is NonNullable<typeof a> => Boolean(a))
+    .map((a) => linkPathFor(a, name));
+  const toDisable = new Set<string>();
+  for (const id of succeeded) {
+    for (const ov of overlappingAdapters(id, allAdapters)) {
+      if (!uniqueIds.includes(ov)) toDisable.add(ov);
+    }
+  }
+  const autoDisabled: string[] = [];
+  for (const ovId of toDisable) {
+    const ovAdapter = allAdapters.find((a) => a.id === ovId);
+    if (!ovAdapter) continue;
+    const lp = linkPathFor(ovAdapter, name);
+    // 若自定义重叠适配器与刚启用的适配器指向同一物理路径，绝不误删刚启用的联接
+    if (enabledPaths.some((p) => samePath(p, lp))) continue;
+    if (inspectLink(lp, target) === "ok") {
+      try {
+        if (removeLink(lp)) autoDisabled.push(ovId);
+      } catch (err) {
+        results.push({
+          adapter: ovId,
+          state: "error",
+          message: `自动关闭重叠适配器失败: ${(err as Error).message}`,
+        });
+      }
+    }
+  }
   updateRegistry((reg) => {
     const m = (reg.skills[name] ??= defaultMeta());
     m.enabledIn = actualEnabledIn(name, target);
     m.updatedAt = nowIso();
   });
   recordEvent("enable", name, {
-    to: results.filter((r) => r.state !== "error").map((r) => r.adapter),
+    to: succeeded,
+    ...(autoDisabled.length > 0 ? { autoDisabled } : {}),
   });
-  return { results };
+  return autoDisabled.length > 0 ? { results, autoDisabled } : { results };
 }
 
 export function disableSkill(name: string, adapterIds: string[]): { results: TargetResult[] } {
@@ -402,10 +456,7 @@ export function initPlatform(): { concepts: string[]; enableResults: TargetResul
     m.source = "repo";
     m.updatedAt = nowIso();
   });
-  const { results } = enableSkill(
-    "skill-helm",
-    loadAdapters().map((a) => a.id),
-  );
+  const { results } = enableSkill("skill-helm", defaultInitTargets());
   recordEvent("init", "skill-helm", { concepts });
   return { concepts, enableResults: results };
 }

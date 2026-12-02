@@ -74,11 +74,10 @@ export const api = {
     patch: { description?: string; categories?: string[]; groups?: string[] },
   ) => call<SkillSummary>("POST", `/api/skills/${encodeURIComponent(name)}/update`, patch),
   enable: (name: string, to: string[]) =>
-    call<{ results: { adapter: string; state: string; message?: string }[] }>(
-      "POST",
-      `/api/skills/${encodeURIComponent(name)}/enable`,
-      { to },
-    ),
+    call<{
+      results: { adapter: string; state: string; message?: string }[];
+      autoDisabled?: string[];
+    }>("POST", `/api/skills/${encodeURIComponent(name)}/enable`, { to }),
   disable: (name: string, from: string[]) =>
     call<{ results: { adapter: string; state: string; message?: string }[] }>(
       "POST",

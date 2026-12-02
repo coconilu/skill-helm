@@ -19,6 +19,56 @@ interface ProcessOptions {
   onChild?: (child: ReturnType<typeof spawn>) => void;
 }
 
+/**
+ * Windows 下 npm 全局 CLI（如 codex.cmd）是 .cmd/.bat 包装脚本，
+ * 不带 shell 直接 spawn 会报 ENOENT；先在 PATH 中解析真实后缀。
+ * 对 .cmd/.bat 采用单遍环境变量展开（"%__SH_CMD%" "%__SH_ARG_0%" ...）配合 cmd.exe /d /s /c 启动：
+ * 既保持含 & | ( ) < > 和空格的参数边界，又防止参数值内的字面量 %VAR% 被 cmd 二次展开。
+ */
+export function resolveWindowsCommand(
+  command: string,
+  args: string[] = [],
+): {
+  file: string;
+  spawnArgs: string[];
+  verbatim: boolean;
+  extraEnv?: Record<string, string>;
+} {
+  if (process.platform !== "win32") return { file: command, spawnArgs: args, verbatim: false };
+  const wrapBatch = (batchPath: string) => {
+    const extraEnv: Record<string, string> = { __SH_CMD: batchPath };
+    const tokens = ['"%__SH_CMD%"'];
+    args.forEach((arg, idx) => {
+      const key = `__SH_ARG_${idx}`;
+      extraEnv[key] = arg;
+      tokens.push(`"%${key}%"`);
+    });
+    return {
+      file: process.env.ComSpec || "cmd.exe",
+      spawnArgs: ["/d", "/s", "/c", `"${tokens.join(" ")}"`],
+      verbatim: true,
+      extraEnv,
+    };
+  };
+  if (/\.(cmd|bat)$/i.test(command)) return wrapBatch(command);
+  if (path.extname(command)) return { file: command, spawnArgs: args, verbatim: false };
+  const hasSep = command.includes("/") || command.includes("\\");
+  const searchDirs = hasSep
+    ? [path.dirname(command)]
+    : (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  const base = hasSep ? path.basename(command) : command;
+  for (const dir of searchDirs) {
+    for (const ext of [".exe", ".com", ".cmd", ".bat"]) {
+      const full = path.join(dir, base + ext);
+      if (fs.existsSync(full)) {
+        if (ext === ".cmd" || ext === ".bat") return wrapBatch(full);
+        return { file: full, spawnArgs: args, verbatim: false };
+      }
+    }
+  }
+  return { file: command, spawnArgs: args, verbatim: false };
+}
+
 export function runProcess(
   command: string,
   args: string[],
@@ -29,11 +79,13 @@ export function runProcess(
     let stderr = "";
     let settled = false;
     const log = opts.logPath ? fs.createWriteStream(opts.logPath, { flags: "a" }) : null;
-    const child = spawn(command, args, {
+    const resolved = resolveWindowsCommand(command, args);
+    const child = spawn(resolved.file, resolved.spawnArgs, {
       cwd: opts.cwd,
       windowsHide: true,
+      windowsVerbatimArguments: resolved.verbatim,
       stdio: ["pipe", "pipe", "pipe"],
-      env: process.env,
+      env: resolved.extraEnv ? { ...process.env, ...resolved.extraEnv } : process.env,
     });
     opts.onChild?.(child);
     const finish = (result: ProcessResult) => {

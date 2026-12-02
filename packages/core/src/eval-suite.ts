@@ -37,8 +37,8 @@ function normalizeCase(value: unknown, index: number): EvalCaseInput {
     kind: KINDS.includes(raw.kind as EvalCaseKind) ? (raw.kind as EvalCaseKind) : "core",
     description,
     prompt,
-    mustContain: stringList(raw.mustContain),
-    mustNotContain: stringList(raw.mustNotContain),
+    mustContain: stringList(raw.mustContain).filter((s) => s.trim().length > 0),
+    mustNotContain: stringList(raw.mustNotContain).filter((s) => s.trim().length > 0),
     rubric:
       typeof raw.rubric === "string" && raw.rubric.trim()
         ? raw.rubric.trim()

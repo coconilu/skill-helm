@@ -49,18 +49,31 @@ export default function SkillsTab({ meta, refresh, refreshKey }: Props) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey 为刻意多带的依赖，用作刷新触发器，effect 本身不消费
   useEffect(loadCatalog, [loadCatalog, refreshKey]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refreshKey 为刻意多带的依赖，用作刷新触发器
   useEffect(() => {
     if (evalSelection) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = () => {
       api
         .evalRuns()
-        .then((runs) => setLatestEval(runs[0] ?? null))
-        .catch(() => {});
+        .then((runs) => {
+          if (cancelled) return;
+          const top = runs[0] ?? null;
+          setLatestEval(top);
+          const active = top !== null && ["preparing", "queued", "running"].includes(top.status);
+          timer = setTimeout(poll, active ? 2000 : 15000);
+        })
+        .catch(() => {
+          if (!cancelled) timer = setTimeout(poll, 15000);
+        });
     };
     poll();
-    const timer = setInterval(poll, 2000);
-    return () => clearInterval(timer);
-  }, [evalSelection]);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [evalSelection, refreshKey]);
 
   /** 更新过滤条件，同时清空批量选择，避免选中项被过滤隐藏后误操作。 */
   const updateFilter = (f: SkillFilter) => {
@@ -88,16 +101,7 @@ export default function SkillsTab({ meta, refresh, refreshKey }: Props) {
     refresh();
   };
 
-  /** 与某适配器目录重叠（会被同一批 agent 读到）的其他适配器 id。 */
-  const overlaps = (adapter: string): string[] => {
-    const cfgs = meta?.adapters ?? [];
-    const me = cfgs.find((c) => c.id === adapter);
-    const coveredByMe = me?.covers ?? [];
-    const coveringMe = cfgs.filter((c) => c.covers.includes(adapter)).map((c) => c.id);
-    return [...coveredByMe, ...coveringMe];
-  };
-
-  const toggle = async (name: string, adapter: string, enabled: boolean, enabledIn: string[]) => {
+  const toggle = async (name: string, adapter: string, enabled: boolean) => {
     try {
       if (enabled) {
         const r = await api.disable(name, [adapter]);
@@ -107,10 +111,8 @@ export default function SkillsTab({ meta, refresh, refreshKey }: Props) {
         const r = await api.enable(name, [adapter]);
         const err = r.results.find((x) => x.state === "error");
         if (err) tell(`${adapter}: ${err.message}`);
-        // 互斥：目录重叠的适配器同时启用会产生同名重复，自动关闭
-        const off = enabledIn.filter((x) => x !== adapter && overlaps(adapter).includes(x));
+        const off = r.autoDisabled ?? [];
         if (off.length > 0) {
-          await api.disable(name, off);
           tell(`已自动关闭「${off.join("、")}」：与「${adapter}」效果相同，无需同时开启`);
         }
       }
@@ -315,7 +317,7 @@ export default function SkillsTab({ meta, refresh, refreshKey }: Props) {
                           key={a.id}
                           className={on ? "chip on" : "chip"}
                           title={on ? "点击禁用" : "点击启用"}
-                          onClick={() => toggle(s.name, a.id, on, s.enabledIn)}
+                          onClick={() => toggle(s.name, a.id, on)}
                         >
                           {a.id}
                         </button>
@@ -492,7 +494,7 @@ export default function SkillsTab({ meta, refresh, refreshKey }: Props) {
                     key={a.id}
                     className={on ? "chip on" : "chip"}
                     onClick={async () => {
-                      await toggle(detail.summary.name, a.id, on, detail.summary.enabledIn);
+                      await toggle(detail.summary.name, a.id, on);
                       await openDetail(detail.summary.name);
                     }}
                   >

@@ -68,15 +68,25 @@ fn spawn_sidecar() -> (Child, String) {
         }
     }
 
-    let mut cmd = Command::new("cmd");
-    cmd.args(["/c", "skill-helm", "serve"]);
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/c", "skill-helm", "serve"]);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = Command::new("skill-helm");
+        c.arg("serve");
+        c
+    };
     configure(&mut cmd);
     if let Ok(child) = cmd.spawn() {
         let (mut child, origin) = read_origin(child);
         if !origin.is_empty() {
             return (child, origin);
         }
-        // cmd.exe 自身 spawn 成功但 skill-helm 不在 PATH 时，报错写进已置空的 stderr、
+        // 进程自身 spawn 成功但 skill-helm 不在 PATH 时，报错写进已置空的 stderr、
         // 子进程立即退出，read_origin 读到 EOF 得到空 origin——同样按解析失败处理。
         let _ = child.kill();
     }
@@ -89,14 +99,20 @@ fn spawn_sidecar() -> (Child, String) {
 }
 
 fn kill_process_tree(pid: u32) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
         cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.output();
     }
-    let _ = cmd.output();
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .output();
+    }
 }
 
 fn main() {

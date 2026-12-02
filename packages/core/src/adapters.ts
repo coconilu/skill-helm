@@ -8,8 +8,26 @@ import type { AdapterConfig } from "./types";
 export const DEFAULT_ADAPTERS: AdapterConfig[] = [
   { id: "codex", skillsDir: "~/.codex/skills" },
   { id: "kimi-code", skillsDir: "~/.kimi-code/skills" },
+  { id: "antigravity", skillsDir: "~/.gemini/config/skills" },
   { id: "agents-shared", skillsDir: "~/.agents/skills", covers: ["codex", "kimi-code"] },
 ];
+
+/** 与指定适配器目录效果重叠（covers 覆盖或被覆盖）的其他适配器 id。 */
+export function overlappingAdapters(
+  adapterId: string,
+  adapters: AdapterConfig[] = loadAdapters(),
+): string[] {
+  const me = adapters.find((a) => a.id === adapterId);
+  const coveredByMe = me?.covers ?? [];
+  const coveringMe = adapters.filter((a) => (a.covers ?? []).includes(adapterId)).map((a) => a.id);
+  return [...new Set([...coveredByMe, ...coveringMe])].filter((id) => id !== adapterId);
+}
+
+/** 自举默认启用目标：启用共享目录适配器及未被任何共享目录 covers 覆盖的独立适配器（避免同名重复）。 */
+export function defaultInitTargets(adapters: AdapterConfig[] = loadAdapters()): string[] {
+  const covered = new Set(adapters.flatMap((a) => a.covers ?? []));
+  return adapters.filter((a) => !covered.has(a.id)).map((a) => a.id);
+}
 
 export function expandHome(p: string): string {
   if (p === "~") return os.homedir();
