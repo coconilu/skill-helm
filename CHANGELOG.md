@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.1（2026-12-02）
+
+- feat(adapter): Antigravity 改用 skills.json 清单模式绕开 Windows Junction 限制 (#23) (#27)
+
 ## v0.3.0（2026-12-02）
 
 - feat: 新增 antigravity 适配器并收敛 covers 互斥与跨平台改进 (#23, #24) (#25)
