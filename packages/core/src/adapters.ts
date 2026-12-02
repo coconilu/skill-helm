@@ -4,11 +4,15 @@ import path from "node:path";
 import { paths } from "./store";
 import type { AdapterConfig } from "./types";
 
-/** 内置适配器：保持薄——只有 id 与 skills 目录，没有任何业务逻辑。 */
+/** 内置适配器：保持薄——只有 id 与 skills/manifest 声明，没有任何业务逻辑。 */
 export const DEFAULT_ADAPTERS: AdapterConfig[] = [
   { id: "codex", skillsDir: "~/.codex/skills" },
   { id: "kimi-code", skillsDir: "~/.kimi-code/skills" },
-  { id: "antigravity", skillsDir: "~/.gemini/config/skills" },
+  {
+    id: "antigravity",
+    skillsDir: "~/.gemini/config/skills",
+    manifestPath: "~/.gemini/config/skills.json",
+  },
   { id: "agents-shared", skillsDir: "~/.agents/skills", covers: ["codex", "kimi-code"] },
 ];
 
@@ -42,9 +46,14 @@ export function expandHome(p: string): string {
 export function loadAdapters(): AdapterConfig[] {
   const envDir = process.env.SKILL_HELM_ADAPTERS_DIR;
   const map = new Map<string, AdapterConfig>();
+  const normalize = (a: AdapterConfig): AdapterConfig => ({
+    id: a.id,
+    skillsDir: expandHome(a.skillsDir),
+    ...(a.manifestPath ? { manifestPath: expandHome(a.manifestPath) } : {}),
+    ...(a.covers ? { covers: a.covers } : {}),
+  });
   if (!envDir) {
-    for (const a of DEFAULT_ADAPTERS)
-      map.set(a.id, { id: a.id, skillsDir: expandHome(a.skillsDir), covers: a.covers });
+    for (const a of DEFAULT_ADAPTERS) map.set(a.id, normalize(a));
   }
   const dirs = envDir ? [path.resolve(envDir)] : [paths.adapters()];
   for (const dir of dirs) {
@@ -52,7 +61,7 @@ export function loadAdapters(): AdapterConfig[] {
     for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".json"))) {
       const cfg = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as Partial<AdapterConfig>;
       if (cfg.id && cfg.skillsDir) {
-        map.set(cfg.id, { id: cfg.id, skillsDir: expandHome(cfg.skillsDir), covers: cfg.covers });
+        map.set(cfg.id, normalize(cfg as AdapterConfig));
       }
     }
   }
