@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.3.2（2026-12-04）
+
+- docs(concepts): tighten skill authoring, triggering, and quality guidelines (#29)
+
 ## v0.3.1（2026-12-02）
 
 - feat(adapter): Antigravity 改用 skills.json 清单模式绕开 Windows Junction 限制 (#23) (#27)
